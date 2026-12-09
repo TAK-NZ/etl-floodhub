@@ -1,0 +1,118 @@
+{
+  "status": {
+    "gaugeId": "subhybas_5120838820",
+    "issuedTime": "2026-12-09T17:30:42.012908Z",
+    "forecastTimeRange": {
+      "start": "2026-12-12T00:00:00Z",
+      "end": "2026-12-13T00:00:00Z"
+    },
+    "forecastTrend": "RISE",
+    "severity": "EXTREME",
+    "source": "HYBAS",
+    "gaugeLocation": {
+      "latitude": -45.49791666666681,
+      "longitude": 167.65624999999454
+    },
+    "qualityVerified": false
+  },
+  "thresholds": {
+    "warningLevel": 612.6395263671875,
+    "dangerLevel": 739.598388671875,
+    "extremeDangerLevel": 882.4407958984375
+  },
+  "gaugeValueUnit": "CUBIC_METERS_PER_SECOND",
+  "issuances": [
+    {
+      "issuedTime": "2026-12-09T01:28:47.887182Z",
+      "forecastRanges": [
+        {
+          "value": 698.2162475585938,
+          "forecastStartTime": "2026-12-07T00:00:00Z",
+          "forecastEndTime": "2026-12-08T00:00:00Z"
+        },
+        {
+          "value": 735.0494384765625,
+          "forecastStartTime": "2026-12-08T00:00:00Z",
+          "forecastEndTime": "2026-12-09T00:00:00Z"
+        },
+        {
+          "value": 769.958740234375,
+          "forecastStartTime": "2026-12-09T00:00:00Z",
+          "forecastEndTime": "2026-12-10T00:00:00Z"
+        },
+        {
+          "value": 906.2216796875,
+          "forecastStartTime": "2026-12-10T00:00:00Z",
+          "forecastEndTime": "2026-12-11T00:00:00Z"
+        },
+        {
+          "value": 935.8146362304688,
+          "forecastStartTime": "2026-12-11T00:00:00Z",
+          "forecastEndTime": "2026-12-12T00:00:00Z"
+        },
+        {
+          "value": 948.27294921875,
+          "forecastStartTime": "2026-12-12T00:00:00Z",
+          "forecastEndTime": "2026-12-13T00:00:00Z"
+        },
+        {
+          "value": 835.22314453125,
+          "forecastStartTime": "2026-12-13T00:00:00Z",
+          "forecastEndTime": "2026-12-14T00:00:00Z"
+        },
+        {
+          "value": 779.2718505859375,
+          "forecastStartTime": "2026-12-14T00:00:00Z",
+          "forecastEndTime": "2026-12-15T00:00:00Z"
+        }
+      ],
+      "gaugeId": "subhybas_5120838820"
+    },
+    {
+      "issuedTime": "2026-12-09T17:30:42.012908Z",
+      "forecastRanges": [
+        {
+          "value": 739.2454833984375,
+          "forecastStartTime": "2026-12-08T00:00:00Z",
+          "forecastEndTime": "2026-12-09T00:00:00Z"
+        },
+        {
+          "value": 809.6058349609375,
+          "forecastStartTime": "2026-12-09T00:00:00Z",
+          "forecastEndTime": "2026-12-10T00:00:00Z"
+        },
+        {
+          "value": 938.7221069335938,
+          "forecastStartTime": "2026-12-10T00:00:00Z",
+          "forecastEndTime": "2026-12-11T00:00:00Z"
+        },
+        {
+          "value": 934.5875854492188,
+          "forecastStartTime": "2026-12-11T00:00:00Z",
+          "forecastEndTime": "2026-12-12T00:00:00Z"
+        },
+        {
+          "value": 940.3970336914062,
+          "forecastStartTime": "2026-12-12T00:00:00Z",
+          "forecastEndTime": "2026-12-13T00:00:00Z"
+        },
+        {
+          "value": 857.606689453125,
+          "forecastStartTime": "2026-12-13T00:00:00Z",
+          "forecastEndTime": "2026-12-14T00:00:00Z"
+        },
+        {
+          "value": 787.3013916015625,
+          "forecastStartTime": "2026-12-14T00:00:00Z",
+          "forecastEndTime": "2026-12-15T00:00:00Z"
+        },
+        {
+          "value": 815.2374877929688,
+          "forecastStartTime": "2026-12-15T00:00:00Z",
+          "forecastEndTime": "2026-12-16T00:00:00Z"
+        }
+      ],
+      "gaugeId": "subhybas_5120838820"
+    }
+  ]
+}

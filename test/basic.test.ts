@@ -72,6 +72,7 @@ test('Incoming Output schema', async () => {
         'qualityVerified',
         'leadTimeDays',
         'leadTimeTier',
+        'googleSeverity',
         'issuedTimeUTC',
         'issuedTimeLocal'
     ]) {
