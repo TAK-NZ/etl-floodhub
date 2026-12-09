@@ -9,6 +9,13 @@ const SEVERITY_ORDER = ['NO_FLOODING', 'ABOVE_NORMAL', 'SEVERE', 'EXTREME'] as c
 type Severity = typeof SEVERITY_ORDER[number] | 'UNKNOWN';
 
 const FLOOD_ICON = `${ICONSET}:NaturalHazards/NH.01.Flood.png`;
+// The task publishes a single unnamed Output schema, which @tak-ps/etl exposes under this id.
+// A submission that names it is styled by the layer's CloudTAK Mappings for it; one that does
+// not is posted to the legacy /cot endpoint, which only applies the layer's legacy Styles
+export const OUTPUT_SCHEMA_ID = 'default';
+export function schemaFeatureCollection(features: Feature[]) {
+    return { type: 'FeatureCollection' as const, schema: OUTPUT_SCHEMA_ID, features };
+}
 
 // Gauge points use a 20 digit military symbol code (SIDC) as their type. CloudTAK converts it to
 // the CoT type and keeps the code as the marker's `milicon`
@@ -1221,7 +1228,7 @@ export default class Task extends ETL {
             }
         }
 
-        const fc = { type: 'FeatureCollection' as const, features };
+        const fc = schemaFeatureCollection(features);
         console.log(`ok - generated ${features.length} FloodHub features`);
         await this.submit(fc);
     }
