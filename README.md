@@ -14,7 +14,7 @@
 |---|---|---|
 | `floodStatus:searchLatestFloodStatusByArea` | POST | Current severity per gauge (primary polling target) |
 | `gauges:searchGaugesByArea` | POST | Discover all gauges in a region (startup/periodic refresh) |
-| `gaugeModels:batchGet` | GET | Thresholds for warning/danger/extreme levels |
+| `gaugeModels:batchGet` | GET | Thresholds for the above normal (`warningLevel`), severe (`dangerLevel`) and extreme (`extremeDangerLevel`) severities |
 | `gauges:queryGaugeForecasts` | GET | 8-day daily forecast values per gauge |
 | `flashFloods:search` | POST | Active flash flood events with polygons |
 | `significantEvents:search` | POST | High-impact flood events with affected population |
@@ -57,18 +57,27 @@ The example IDs and `source` values in this document come from the previous mode
 
 The API provides a pre-computed `severity` field per gauge based on forecast values vs. model thresholds:
 
-| Severity | Meaning | Colour | CoT Mapping |
-|---|---|---|---|
-| `NO_FLOODING` | Below warning level | 🟢 Green (#00FF00) | Normal |
-| `ABOVE_NORMAL` | Above warning, below danger | 🟠 Orange (#FF7700) | Warning |
-| `SEVERE` | Above danger, below extreme | 🔴 Red (#FF0000) | Danger |
-| `EXTREME` | Above extreme danger level | 🟣 Purple (#7F007F) | Extreme |
-| `UNKNOWN` | Insufficient data | ⚪ Grey (#777777) | Unknown |
+| Severity | Meaning | Colour |
+|---|---|---|
+| `NO_FLOODING` | Below the above normal threshold | 🟢 Green (#00FF00) |
+| `ABOVE_NORMAL` | At or above the above normal threshold, below the severe one | 🟠 Orange (#FF7700) |
+| `SEVERE` | At or above the severe threshold, below the extreme one | 🔴 Red (#FF0000) |
+| `EXTREME` | At or above the extreme threshold | 🟣 Purple (#7F007F) |
+| `UNKNOWN` | Insufficient data | ⚪ Grey (#777777) |
 
-Each gauge model defines three thresholds in cubic metres per second (m³/s):
-- `warningLevel` → triggers ABOVE_NORMAL
-- `dangerLevel` → triggers SEVERE
-- `extremeDangerLevel` → triggers EXTREME
+Each gauge model defines three thresholds in cubic metres per second (m³/s). Google names the thresholds differently from the severities, and does not document how they relate. Comparing the API's severity with the forecast values and thresholds for every NZ gauge (130 elevated, plus a sample of 200 at NO_FLOODING, December 2026) shows they line up one to one, so the remarks name each threshold after the severity it triggers:
+
+| Google threshold | Shown as | Triggers |
+|---|---|---|
+| `warningLevel` | Above normal | ABOVE_NORMAL |
+| `dangerLevel` | Severe | SEVERE |
+| `extremeDangerLevel` | Extreme | EXTREME (Google documents it as "not always present"; a gauge without it never reaches EXTREME and the remarks omit the line) |
+
+The same measurement showed that Google's severity is the highest value across **every** period of the forecast issuance, including a period that has already ended. It is not derived from `forecastTimeRange`, whose `start` is the period holding the peak. The ETL keeps Google's severity, with one exception: when it is higher than the highest value still ahead (periods that have not ended), and the forecast table comes from the issuance the status was derived from, the lower, forward-looking severity is shown and the remarks add a `Flood Hub status:` line with Google's value. The marker colour, callsign and `HIDE_NORMAL` follow the severity shown.
+
+### Forecast Confidence
+
+Forecast skill drops with lead time, so each forecast period is tagged with the number of local calendar days after the issue time and a confidence level: **High** (0-2 days), **Medium** (3-5 days) or **Low** (6+ days). The confidence shown next to the peak, and in the callsign (`[High confidence]`), is the one for the period holding the peak. These are confidence levels, not warning levels.
 
 ## Features
 
@@ -121,11 +130,11 @@ Each gauge model defines three thresholds in cubic metres per second (m³/s):
 
 | Field | Value |
 |---|---|
-| CoT type | `a-f-G-E-W-F` (atom-fact-Geopoint-Event-Weather-Flood) |
+| CoT type | `13034000001702020000` (20 digit symbol code, which CloudTAK converts to the CoT type and keeps as the marker's `milicon`) |
 | CoT UID | `floodhub-{gaugeId}` |
-| Callsign | `Flood Gauge: {gaugeId} — {severity} ({trend})` |
+| Callsign | `Flood Gauge — {severity} ({trend}) [{High/Medium/Low} confidence]`, plus ` [event]` when a Significant Flood Event covers the gauge |
 | Icon | Colour-coded flood icon per severity level |
-| Stale | Forecast end time from `forecastTimeRange.end` |
+| Stale | End of the last forecast period that has not ended yet (24 hours from the run if that is not in the future) |
 
 ### Flash Flood Polygons
 
@@ -161,28 +170,36 @@ Custom iconset icons for each severity level:
 
 ## Remarks Format
 
+Times are shown in the configured `TIMEZONE` (default `Pacific/Auckland`), local time before UTC. Google's forecast periods are 24 hours long and start at 00:00 UTC, so in New Zealand they start at 12:00 or 13:00 local time; each row shows its local start. Periods that have ended are kept and tagged `(past)`, and a line shows the current time, after the period in progress.
+
 ```
-Flood Gauge: hybas_5120086640
-Severity: ABOVE_NORMAL
-Trend: FALL
+Flood Gauge: subhybas_5120838820
+Severity: EXTREME
+Peak: 940.4 m³/s in the 24 h from Sat 12/12 13:00 NZDT (+2d, High confidence)
+Trend: RISE
 Source: HYBAS
 Quality: Lower-confidence
 
 Thresholds (m³/s):
-  Warning: 62.8
-  Danger: 80.4
-  Extreme: 109.3
+  Above normal: 612.6
+  Severe: 739.6
+  Extreme: 882.4
 
-Forecast (m³/s):
-  2026-04-13: 65.3 ← ABOVE_NORMAL
-  2026-04-14: 64.1 ← ABOVE_NORMAL
-  2026-04-15: 62.6
-  2026-04-16: 61.2
-  2026-04-17: 60.4
-  2026-04-18: 60.1
-  2026-04-19: 63.3 ← ABOVE_NORMAL
+Forecast (m³/s): each value covers the 24 h from the local time shown
+  +Nd: local days after the forecast was issued. High / Medium / Low: forecast confidence
+  Tue 08/12 13:00 NZDT (past): 739.2 ← ABOVE NORMAL
+  Wed 09/12 13:00 NZDT (+0d, High): 809.6 ← SEVERE
+    ◄── now: Thu 10/12 08:55 NZDT ──►
+  Thu 10/12 13:00 NZDT (+0d, High): 938.7 ← EXTREME
+  Fri 11/12 13:00 NZDT (+1d, High): 934.6 ← EXTREME
+  Sat 12/12 13:00 NZDT (+2d, High): 940.4 ← EXTREME
+  Sun 13/12 13:00 NZDT (+3d, Medium): 857.6 ← SEVERE
+  Mon 14/12 13:00 NZDT (+4d, Medium): 787.3 ← SEVERE
+  Tue 15/12 13:00 NZDT (+5d, Medium): 815.2 ← SEVERE
 
-Forecast issued: 2026-04-13T20:33:15Z
+Forecast issued:
+Time (Local): 10/12/2026, 06:30 NZDT (2 hours ago)
+Time (UTC): 2026-12-09T17:30:42.012908Z
 ```
 
 ## Architecture

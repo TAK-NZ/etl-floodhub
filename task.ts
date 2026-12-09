@@ -10,6 +10,10 @@ type Severity = typeof SEVERITY_ORDER[number] | 'UNKNOWN';
 
 const FLOOD_ICON = `${ICONSET}:NaturalHazards/NH.01.Flood.png`;
 
+// Gauge points use a 20 digit military symbol code (SIDC) as their type. CloudTAK converts it to
+// the CoT type and keeps the code as the marker's `milicon`
+export const GAUGE_COT_TYPE = '13034000001702020000';
+
 const SEVERITY_COLORS: Record<string, string> = {
     'NO_FLOODING': '#00FF00',
     'ABOVE_NORMAL': '#FF7700',
@@ -24,6 +28,10 @@ const POLYGON_OPACITY = 0.4;
 const PAGE_SIZE = 10000;
 const LOWER_CONFIDENCE_OPACITY = 0.6;
 
+// Line in the forecast table that shows where now falls
+const NOW_MARKER_PREFIX = '◄──';
+const NOW_MARKER_SUFFIX = '──►';
+
 // Early gauge cache refresh (see shouldRefreshForMissingModels): triggered when more than this
 // share of current flood status gauges have no cached model, at most once per interval.
 const MODEL_REFRESH_MISSING_RATIO = 0.25;
@@ -32,16 +40,21 @@ const MODEL_REFRESH_MIN_INTERVAL_MS = 3600000;
 // Lead-time tiers reflect the fact that forecast skill decreases the further out a prediction is.
 // See: https://support.google.com/flood-hub/answer/15637389 and Google Research publications on
 // reliable predictive horizon (typically ~4-7 days depending on gauge/basin type).
+// The labels are deliberately confidence wording: "Warning" and "Watch" read like flood warning
+// levels, and "Warning" is also what Google calls the lowest gauge threshold.
 const LEAD_TIME_TIERS: Array<{ maxDays: number; label: string }> = [
-    { maxDays: 2, label: 'Warning' },   // 0-2 days out: highest confidence
-    { maxDays: 5, label: 'Watch' },     // 3-5 days out: moderate confidence
-    { maxDays: Infinity, label: 'Outlook' } // 6+ days out: lowest confidence, indicative only
+    { maxDays: 2, label: 'High' },   // 0-2 days out: highest confidence
+    { maxDays: 5, label: 'Medium' }, // 3-5 days out: moderate confidence
+    { maxDays: Infinity, label: 'Low' } // 6+ days out: lowest confidence, indicative only
 ];
 
-function leadTimeTier(issuedTime: string, targetTime: string): { days: number; label: string } {
-    const issued = new Date(issuedTime).getTime();
-    const target = new Date(targetTime).getTime();
-    const days = Math.max(0, Math.round((target - issued) / 86400000));
+// Lead time in local calendar days between the forecast issue time and a target time, and the
+// confidence tier that lead time falls in. Calendar days (not elapsed hours) so "+1d" always means
+// "tomorrow, as the issue time's local date sees it".
+export function leadTimeTier(issuedTime: string, targetTime: string, timezone: string): { days: number; label: string } {
+    const issued = Date.parse(toLocalDate(issuedTime, timezone));
+    const target = Date.parse(toLocalDate(targetTime, timezone));
+    const days = Number.isFinite(issued) && Number.isFinite(target) ? Math.max(0, Math.round((target - issued) / 86400000)) : 0;
     const tier = LEAD_TIME_TIERS.find(t => days <= t.maxDays) || LEAD_TIME_TIERS[LEAD_TIME_TIERS.length - 1];
     return { days, label: tier.label };
 }
@@ -94,12 +107,13 @@ const Environment = Type.Object({
 
 const OutputSchema = Type.Object({
     gaugeId: Type.String({ description: 'Unique gauge identifier (e.g. hybas_5120615530, or subhybas_5120615530 for the semi-distributed model)' }),
-    severity: Type.String({ description: 'Flood severity level (NO FLOODING, ABOVE NORMAL, SEVERE, EXTREME, UNKNOWN)' }),
+    severity: Type.String({ description: 'Flood severity level shown on the marker (NO_FLOODING, ABOVE_NORMAL, SEVERE, EXTREME, UNKNOWN). Normally the same as Google\'s status severity; lower only when Google\'s value was set by a forecast period that has already ended' }),
+    googleSeverity: Type.Optional(Type.String({ description: 'Severity as reported by the Flood Hub API. Google derives it from every period of the forecast, including ones that have already ended' })),
     trend: Type.Optional(Type.String({ description: 'Forecast trend direction (RISE, FALL, STEADY)' })),
     source: Type.String({ description: 'Gauge data source (e.g. HYBAS)' }),
     qualityVerified: Type.Boolean({ description: 'Whether the gauge is quality-verified' }),
-    leadTimeDays: Type.Optional(Type.Number({ description: 'Days between forecast issue time and the start of the forecast time range the headline severity refers to' })),
-    leadTimeTier: Type.Optional(Type.String({ description: 'Confidence tier for the headline severity based on lead time: Warning (0-2d), Watch (3-5d), or Outlook (6+d). Forecast skill decreases at longer lead times.' })),
+    leadTimeDays: Type.Optional(Type.Number({ description: 'Local calendar days between the forecast issue time and the start of the forecast period holding the peak (the period the severity refers to)' })),
+    leadTimeTier: Type.Optional(Type.String({ description: 'Forecast confidence for that peak based on lead time: High (0-2d), Medium (3-5d), or Low (6+d). Forecast skill decreases at longer lead times.' })),
     issuedTimeUTC: Type.String({ description: 'Forecast issue time, raw ISO 8601 UTC' }),
     issuedTimeLocal: Type.String({ description: 'Forecast issue time, human-formatted local time (see TIMEZONE env var)' })
 });
@@ -117,7 +131,7 @@ const EphemeralSchema = Type.Object({
     models: Type.Optional(Type.Record(Type.String(), Type.Object({
         warningLevel: Type.Number(),
         dangerLevel: Type.Number(),
-        extremeDangerLevel: Type.Number(),
+        extremeDangerLevel: Type.Optional(Type.Number()),
         gaugeValueUnit: Type.String()
     })))
 });
@@ -132,7 +146,7 @@ interface ForecastChange {
     referenceTimeRange?: { start: string; end: string };
 }
 
-interface FloodStatus {
+export interface FloodStatus {
     gaugeId: string;
     issuedTime: string;
     forecastTimeRange?: { start: string; end: string };
@@ -146,9 +160,16 @@ interface FloodStatus {
     serializedNotificationPolygonId?: string;
 }
 
+// Google documents extremeDangerLevel as "not always present"
+export interface Thresholds {
+    warningLevel: number;
+    dangerLevel: number;
+    extremeDangerLevel?: number;
+}
+
 interface GaugeModel {
     gaugeId: string;
-    thresholds: { warningLevel: number; dangerLevel: number; extremeDangerLevel: number };
+    thresholds: Thresholds;
     gaugeValueUnit: string;
 }
 
@@ -165,15 +186,19 @@ interface ForecastRange {
     value: number;
 }
 
-interface ForecastIssuance {
+export interface ForecastIssuance {
     issuedTime: string;
     forecastRanges: ForecastRange[];
 }
 
-// A forecast range annotated with its derived severity and the lead-time confidence tier
-// implied by how far ahead of the issue time it falls.
-interface TieredForecastRange extends ForecastRange {
+// A forecast range annotated with its derived severity, whether it is already over, and the
+// lead-time confidence tier implied by how far ahead of the issue time it falls.
+type ForecastPhase = 'past' | 'current' | 'future';
+
+export interface TieredForecastRange extends ForecastRange {
     severity: string;
+    // past: already over, current: in progress now, future: not started
+    phase: ForecastPhase;
     leadDays: number;
     leadLabel: string;
 }
@@ -196,12 +221,14 @@ interface SignificantEvent {
     gaugeIds?: string[];
 }
 
+type CachedModel = Thresholds & { gaugeValueUnit: string };
+
 type EphemeralState = {
     gauges?: {
         lastRefresh: string;
         items: Record<string, { lat: number; lon: number; source: string; qualityVerified: boolean }>;
     };
-    models?: Record<string, { warningLevel: number; dangerLevel: number; extremeDangerLevel: number; gaugeValueUnit: string }>;
+    models?: Record<string, CachedModel>;
 };
 
 type PolygonGeometry = { type: 'Polygon'; coordinates: number[][][] };
@@ -319,6 +346,8 @@ interface TimezoneFormatters {
     time: Intl.DateTimeFormat;
     tzName: Intl.DateTimeFormat;
     isoDate: Intl.DateTimeFormat;
+    weekday: Intl.DateTimeFormat;
+    dayMonth: Intl.DateTimeFormat;
 }
 
 // Intl.DateTimeFormat construction is relatively expensive and the same timezone is used
@@ -333,7 +362,9 @@ function buildFormatters(timezone: string): TimezoneFormatters {
         // en-CA gives YYYY-MM-DD ordering, used for local calendar dates in the forecast table
         // (Google's forecast ranges are UTC-midnight-aligned, so the local calendar date can
         // differ from the UTC one depending on the configured timezone's offset).
-        isoDate: new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
+        isoDate: new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }),
+        weekday: new Intl.DateTimeFormat('en-NZ', { timeZone: timezone, weekday: 'short' }),
+        dayMonth: new Intl.DateTimeFormat('en-NZ', { timeZone: timezone, day: '2-digit', month: '2-digit' })
     };
 }
 
@@ -374,8 +405,8 @@ function formatTimeLocal(isoTime: string, timezone: string): string {
     const date = new Date(isoTime);
     if (isNaN(date.getTime())) return isoTime;
 
-    const { date: dateFmt, time: timeFmt, tzName: tzNameFmt } = getFormatters(timezone);
-    const tzName = tzNameFmt.formatToParts(date).find(p => p.type === 'timeZoneName')?.value || timezone;
+    const { date: dateFmt, time: timeFmt } = getFormatters(timezone);
+    const tzName = localZoneName(date, timezone);
     const ago = formatRelativeAgo(Date.now() - date.getTime());
 
     return `${dateFmt.format(date)}, ${timeFmt.format(date)} ${tzName} (${ago})`;
@@ -389,20 +420,153 @@ function toLocalDate(isoTime: string, timezone: string): string {
     return getFormatters(timezone).isoDate.format(date);
 }
 
-// Returns the standard two "Time (UTC) / Time (Local)" remarks lines for a raw ISO 8601 timestamp.
-// timeUTC is passed through unmodified (no 'Z' substitution) to stay strictly ISO 8601 parseable.
+// Short local time zone abbreviation (e.g. NZDT) in effect at the given instant
+function localZoneName(date: Date, timezone: string): string {
+    return getFormatters(timezone).tzName.formatToParts(date).find(p => p.type === 'timeZoneName')?.value || timezone;
+}
+
+// Compact local date and time with the zone abbreviation, e.g. "Thu 10/12 13:00 NZDT". Used for
+// forecast periods, where the exact start time matters: Google's forecast days are UTC-midnight
+// aligned, so in NZ they start at 12:00 or 13:00 local, not at midnight.
+function formatLocalShort(isoTime: string, timezone: string): string {
+    const date = new Date(isoTime);
+    if (isNaN(date.getTime())) return isoTime;
+    const f = getFormatters(timezone);
+    return `${f.weekday.format(date)} ${f.dayMonth.format(date)} ${f.time.format(date)} ${localZoneName(date, timezone)}`;
+}
+
+// Returns the standard two "Time (Local) / Time (UTC)" remarks lines for a raw ISO 8601 timestamp,
+// local first because that is what operators read. timeUTC is passed through unmodified (no 'Z'
+// substitution) to stay strictly ISO 8601 parseable.
 function formatTimeLines(isoTime: string, timezone: string): string[] {
     return [
-        `Time (UTC): ${isoTime}`,
-        `Time (Local): ${formatTimeLocal(isoTime, timezone)}`
+        `Time (Local): ${formatTimeLocal(isoTime, timezone)}`,
+        `Time (UTC): ${isoTime}`
     ];
 }
 
-function classifySeverity(value: number, model: { warningLevel: number; dangerLevel: number; extremeDangerLevel: number }): string {
-    if (value >= model.extremeDangerLevel) return 'EXTREME';
+function classifySeverity(value: number, model: Thresholds): string {
+    if (model.extremeDangerLevel !== undefined && value >= model.extremeDangerLevel) return 'EXTREME';
     if (value >= model.dangerLevel) return 'SEVERE';
     if (value >= model.warningLevel) return 'ABOVE_NORMAL';
     return '';
+}
+
+// Picks the forecast issuance that a given flood status was derived from, so severity, the
+// confidence tier and the forecast table all describe one forecast run.
+//
+// This matters because floodStatus:searchLatestFloodStatusByArea and
+// gauges:queryGaugeForecasts advance independently. Taking whichever forecast issuance is
+// newest can pair an older status severity with revised numbers, producing self-contradictory
+// output, e.g. an EXTREME headline above a table whose peak sits below the warning threshold,
+// because Google revised that day's forecast down between the two issuances.
+//
+// Selection is by nearest issuedTime. In practice status.issuedTime matches a forecast
+// issuedTime exactly (130/130 elevated NZ gauges when this was last measured), and nearest
+// resolves to that exact issuance. When no exact match exists the status was derived from an
+// issuance the API does not return, and the temporally closest one is the best available
+// stand-in, notably better than clamping to "not newer", which can reach back many hours to
+// an unrelated issuance and reintroduce the contradiction it was meant to prevent.
+export function selectMatchingIssuance(issuances: ForecastIssuance[], statusIssuedTime: string): ForecastIssuance | undefined {
+    if (!issuances.length) return undefined;
+
+    const target = Date.parse(statusIssuedTime);
+    if (isNaN(target)) return issuances[issuances.length - 1];
+
+    return issuances.reduce((best, candidate) =>
+        Math.abs(Date.parse(candidate.issuedTime) - target) < Math.abs(Date.parse(best.issuedTime) - target)
+            ? candidate
+            : best
+    );
+}
+
+// Annotates each forecast range in an issuance with its derived severity, whether it is already
+// over, and the lead-time confidence tier implied by how far ahead of the issue time it falls.
+// Google's published model-skill data shows forecast reliability decreasing with lead time, so
+// the tier is what conveys how much weight a given forecast day deserves.
+export function buildTieredForecasts(
+    issuance: ForecastIssuance | undefined,
+    model: Thresholds,
+    timezone: string,
+    now: number = Date.now()
+): TieredForecastRange[] {
+    if (!issuance) return [];
+
+    return issuance.forecastRanges
+        .map(range => {
+            const startIso = range.forecastStartTime || range.forecastEndTime;
+            const startMs = Date.parse(startIso);
+            let endMs = Date.parse(range.forecastEndTime);
+            if (!Number.isFinite(endMs)) endMs = startMs + 86400000;
+
+            // An unparseable time is treated as still to come, so a row is never dropped by mistake
+            let phase: ForecastPhase = 'future';
+            if (Number.isFinite(endMs) && endMs <= now) phase = 'past';
+            else if (Number.isFinite(startMs) && startMs <= now) phase = 'current';
+
+            const { days, label } = leadTimeTier(issuance.issuedTime, startIso, timezone);
+            return { ...range, severity: classifySeverity(range.value, model), phase, leadDays: days, leadLabel: label };
+        })
+        .sort((a, b) => (Date.parse(a.forecastStartTime) || 0) - (Date.parse(b.forecastStartTime) || 0));
+}
+
+export interface GaugeAssessment {
+    // The forecast issuance the status was derived from (nearest by issue time)
+    issuance?: ForecastIssuance;
+    // Every period of that issuance, past ones included, in time order
+    rows: TieredForecastRange[];
+    // Severity to display, which is Google's unless see googleSeverity
+    severity: string;
+    // Severity as reported by Google
+    googleSeverity: string;
+    // Period with the highest forecast value among those not yet over
+    peak?: TieredForecastRange;
+    // Lead time and confidence tier of the peak
+    headline?: { days: number; label: string };
+    // End of the last forecast period that is not yet over
+    staleEnd?: string;
+}
+
+// Works out what to show for a gauge. Google's severity is kept, with one exception.
+//
+// Measured against the live API (130 elevated NZ gauges), Google's severity is the highest value
+// across every period of the issuance, including ones that have already ended; it is not derived
+// from forecastTimeRange. A period that ended can therefore hold a severity the gauge no longer
+// has ahead of it. Only then is the severity lowered, to the highest value still ahead, and only
+// when the table comes from the issuance the status was derived from.
+export function assessGauge(
+    status: FloodStatus,
+    model: Thresholds | undefined,
+    issuances: ForecastIssuance[],
+    timezone: string,
+    now: number = Date.now()
+): GaugeAssessment {
+    const issuance = selectMatchingIssuance(issuances, status.issuedTime);
+    const rows = model ? buildTieredForecasts(issuance, model, timezone, now) : [];
+    const remaining = rows.filter(r => r.phase !== 'past');
+
+    let peak: TieredForecastRange | undefined;
+    for (const row of remaining) {
+        if (!peak || row.value > peak.value) peak = row;
+    }
+
+    let severity: string = status.severity;
+    if (peak && issuance?.issuedTime === status.issuedTime) {
+        const aheadSeverity = peak.severity || 'NO_FLOODING';
+        const googleIdx = severityIndex(status.severity);
+        if (googleIdx >= 0 && severityIndex(aheadSeverity) < googleIdx) severity = aheadSeverity;
+    }
+
+    const peakStart = peak ? (peak.forecastStartTime || peak.forecastEndTime) : status.forecastTimeRange?.start;
+    return {
+        issuance,
+        rows,
+        severity,
+        googleSeverity: status.severity,
+        peak,
+        headline: peakStart ? leadTimeTier(status.issuedTime, peakStart, timezone) : undefined,
+        staleEnd: remaining.length ? remaining[remaining.length - 1].forecastEndTime : status.forecastTimeRange?.end
+    };
 }
 
 export default class Task extends ETL {
@@ -455,7 +619,7 @@ export default class Task extends ETL {
 
     private async refreshGauges(env: { REGION_CODE: string; INCLUDE_UNVERIFIED: boolean; API_KEY: string; DEBUG: boolean }): Promise<{
         items: Record<string, { lat: number; lon: number; source: string; qualityVerified: boolean }>;
-        models: Record<string, { warningLevel: number; dangerLevel: number; extremeDangerLevel: number; gaugeValueUnit: string }>;
+        models: Record<string, CachedModel>;
     }> {
         const body = { regionCode: env.REGION_CODE, includeNonQualityVerified: env.INCLUDE_UNVERIFIED };
         const gauges = await this.paginatedPost<GaugeInfo>('gauges:searchGaugesByArea', body, env.API_KEY, env.DEBUG, 'gauges');
@@ -477,7 +641,7 @@ export default class Task extends ETL {
         }
 
         // Batch fetch gauge models using names=gaugeModels/{id} format
-        const models: Record<string, { warningLevel: number; dangerLevel: number; extremeDangerLevel: number; gaugeValueUnit: string }> = {};
+        const models: Record<string, CachedModel> = {};
         const batchSize = 50;
         for (let i = 0; i < gaugeIds.length; i += batchSize) {
             const batch = gaugeIds.slice(i, i + batchSize);
@@ -575,51 +739,6 @@ export default class Task extends ETL {
         return result;
     }
 
-    // Picks the forecast issuance that a given flood status was derived from, so severity, the
-    // confidence tier and the forecast table all describe one forecast run.
-    //
-    // This matters because floodStatus:searchLatestFloodStatusByArea and
-    // gauges:queryGaugeForecasts advance independently. Taking whichever forecast issuance is
-    // newest can pair an older status severity with revised numbers, producing self-contradictory
-    // output — e.g. an EXTREME headline above a table whose peak sits below the warning
-    // threshold, because Google revised that day's forecast down between the two issuances.
-    //
-    // Selection is by nearest issuedTime. In practice status.issuedTime matches a forecast
-    // issuedTime exactly (212/215 elevated NZ gauges when this was measured), and nearest
-    // resolves to that exact issuance. When no exact match exists the status was derived from an
-    // issuance the API does not return, and the temporally closest one is the best available
-    // stand-in — notably better than clamping to "not newer", which can reach back many hours to
-    // an unrelated issuance and reintroduce the contradiction it was meant to prevent.
-    private selectMatchingIssuance(issuances: ForecastIssuance[], statusIssuedTime: string): ForecastIssuance | undefined {
-        if (!issuances.length) return undefined;
-
-        const target = Date.parse(statusIssuedTime);
-        if (isNaN(target)) return issuances[issuances.length - 1];
-
-        return issuances.reduce((best, candidate) =>
-            Math.abs(Date.parse(candidate.issuedTime) - target) < Math.abs(Date.parse(best.issuedTime) - target)
-                ? candidate
-                : best
-        );
-    }
-
-    // Annotates each forecast range in an issuance with its derived severity and the lead-time
-    // confidence tier implied by how far ahead of the issue time it falls. Google's published
-    // model-skill data shows forecast reliability decreasing with lead time, so the tier is what
-    // conveys how much weight a given forecast day deserves.
-    private buildTieredForecasts(
-        issuance: ForecastIssuance | undefined,
-        model: { warningLevel: number; dangerLevel: number; extremeDangerLevel: number }
-    ): TieredForecastRange[] {
-        if (!issuance) return [];
-
-        return issuance.forecastRanges.map(range => {
-            const severity = classifySeverity(range.value, model);
-            const { days, label } = leadTimeTier(issuance.issuedTime, range.forecastStartTime || range.forecastEndTime);
-            return { ...range, severity, leadDays: days, leadLabel: label };
-        });
-    }
-
     private async fetchFlashFloods(apiKey: string, debug: boolean): Promise<FlashFloodEvent[]> {
         try {
             return await this.paginatedPost<FlashFloodEvent>('flashFloods:search', {}, apiKey, debug, 'flashFloods');
@@ -710,21 +829,37 @@ export default class Task extends ETL {
 
     private buildGaugeRemarks(
         status: FloodStatus,
-        model: { warningLevel: number; dangerLevel: number; extremeDangerLevel: number; gaugeValueUnit: string } | undefined,
-        tieredForecasts: TieredForecastRange[],
-        headlineLeadTime: { days: number; label: string } | undefined,
+        model: CachedModel | undefined,
+        assessment: GaugeAssessment,
         coveredBySignificantEvent: boolean,
         timezone: string,
-        forecastIssuedTime: string | undefined
+        now: number = Date.now()
     ): string {
+        const { peak, headline, rows } = assessment;
+        const unit = model ? displayGaugeValueUnit(model.gaugeValueUnit) : '';
+        const confidence = headline ? `+${headline.days}d, ${headline.label} confidence` : '';
+
         const lines: string[] = [
             `Flood Gauge: ${status.gaugeId}`,
-            `Severity: ${displaySeverity(status.severity)}`,
-            ...(headlineLeadTime ? [`Confidence: ${headlineLeadTime.label} (+${headlineLeadTime.days}d lead time)`] : []),
+            `Severity: ${displaySeverity(assessment.severity)}`
+        ];
+
+        if (assessment.severity !== assessment.googleSeverity) {
+            lines.push(`Flood Hub status: ${displaySeverity(assessment.googleSeverity)} (set by a forecast period that has already ended)`);
+        }
+
+        // The severity is the forecast peak, so this is the day it is expected and how far to trust it
+        if (peak && model) {
+            lines.push(`Peak: ${peak.value.toFixed(1)} ${unit} in the 24 h from ${formatLocalShort(peak.forecastStartTime || peak.forecastEndTime, timezone)} (${confidence})`);
+        } else if (status.forecastTimeRange?.start && headline) {
+            lines.push(`Peak: in the 24 h from ${formatLocalShort(status.forecastTimeRange.start, timezone)} (${confidence})`);
+        }
+
+        lines.push(
             ...(status.forecastTrend ? [`Trend: ${status.forecastTrend}`] : []),
             `Source: ${status.source}`,
             `Quality: ${status.qualityVerified ? 'Verified' : 'Lower-confidence'}`
-        ];
+        );
 
         if (coveredBySignificantEvent) {
             lines.push('Note: gauge is also covered by a Significant Flood Event (see event polygon for area-wide impact)');
@@ -736,28 +871,43 @@ export default class Task extends ETL {
             lines.push(`Predicted change: ${sign(lowerBound)}${lowerBound}m to ${sign(upperBound)}${upperBound}m`);
         }
 
+        // Google's thresholds are named Warning / Danger / Extreme and its severities Above normal /
+        // Severe / Extreme. The two line up one to one (verified against the live API), so name each
+        // threshold after the severity it triggers
         if (model) {
-            const unit = displayGaugeValueUnit(model.gaugeValueUnit);
             lines.push('', `Thresholds (${unit}):`);
-            lines.push(`  Warning: ${model.warningLevel.toFixed(1)}`);
-            lines.push(`  Danger: ${model.dangerLevel.toFixed(1)}`);
-            lines.push(`  Extreme: ${model.extremeDangerLevel.toFixed(1)}`);
+            lines.push(`  Above normal: ${model.warningLevel.toFixed(1)}`);
+            lines.push(`  Severe: ${model.dangerLevel.toFixed(1)}`);
+            if (model.extremeDangerLevel !== undefined) lines.push(`  Extreme: ${model.extremeDangerLevel.toFixed(1)}`);
         }
 
-        if (tieredForecasts.length > 0 && model) {
-            lines.push('', `Forecast (${displayGaugeValueUnit(model.gaugeValueUnit)}):`);
+        if (rows.length > 0 && model) {
+            lines.push(
+                '', `Forecast (${unit}): each value covers the 24 h from the local time shown`,
+                '  +Nd: local days after the forecast was issued. High / Medium / Low: forecast confidence'
+            );
             // Normally the table comes from the same issuance the severity was derived from. If
             // the API did not return that issuance we fall back to the nearest one, so surface
             // that rather than letting the numbers silently disagree with the headline severity.
-            if (forecastIssuedTime && forecastIssuedTime !== status.issuedTime) {
-                lines.push(`  Note: from a different forecast issuance (${forecastIssuedTime})`);
+            if (assessment.issuance && assessment.issuance.issuedTime !== status.issuedTime) {
+                lines.push(`  Note: from a different forecast issuance (${assessment.issuance.issuedTime})`);
             }
-            for (const f of tieredForecasts) {
-                const targetTime = f.forecastStartTime || f.forecastEndTime;
-                const date = targetTime ? toLocalDate(targetTime, timezone) : 'Unknown';
+            const nowLabel = formatLocalShort(new Date(now).toISOString(), timezone);
+            let nowShown = false;
+            for (const f of rows) {
+                // Marks where now falls: after the periods that have started, before the first one
+                // that has not (or at the end, when every period has started). Periods are 24 h
+                // long, so the period in progress sits just above the line
+                if (!nowShown && f.phase === 'future') {
+                    lines.push(`    ${NOW_MARKER_PREFIX} now: ${nowLabel} ${NOW_MARKER_SUFFIX}`);
+                    nowShown = true;
+                }
+                const start = formatLocalShort(f.forecastStartTime || f.forecastEndTime, timezone);
                 const sevLabel = f.severity ? ` ← ${displaySeverity(f.severity)}` : '';
-                lines.push(`  ${date} local (${f.leadLabel}, +${f.leadDays}d): ${f.value.toFixed(1)}${sevLabel}`);
+                const tag = f.phase === 'past' ? '(past)' : `(+${f.leadDays}d, ${f.leadLabel})`;
+                lines.push(`  ${start} ${tag}: ${f.value.toFixed(1)}${sevLabel}`);
             }
+            if (!nowShown) lines.push(`    ${NOW_MARKER_PREFIX} now: ${nowLabel} ${NOW_MARKER_SUFFIX}`);
         }
 
         lines.push('', 'Forecast issued:', ...formatTimeLines(status.issuedTime, timezone));
@@ -881,46 +1031,51 @@ export default class Task extends ETL {
             }
         }
 
+        // What to show for each gauge. The severity is Google's unless its only support is a
+        // forecast period that has already ended (see assessGauge)
+        const runNow = Date.now();
+        const assessments = new Map<string, GaugeAssessment>();
+        const assess = (status: FloodStatus): GaugeAssessment => {
+            let assessment = assessments.get(status.gaugeId);
+            if (!assessment) {
+                assessment = assessGauge(status, modelCache[status.gaugeId], forecastMap.get(status.gaugeId) || [], env.TIMEZONE, runNow);
+                assessments.set(status.gaugeId, assessment);
+            }
+            return assessment;
+        };
+
         // Render basin/notification polygons for elevated gauges
         if (env.SHOW_BASIN_POLYGONS) {
             let basinCount = 0;
             for (const status of statuses) {
-                if (status.severity === 'NO_FLOODING' || status.severity === 'UNKNOWN') continue;
+                const assessment = assess(status);
+                if (assessment.severity === 'NO_FLOODING' || assessment.severity === 'UNKNOWN') continue;
                 if (!status.serializedNotificationPolygonId) continue;
                 const polys = await this.fetchPolygons(status.serializedNotificationPolygonId, env.API_KEY, env.DEBUG);
-                const color = SEVERITY_COLORS[status.severity] || SEVERITY_COLORS['UNKNOWN'];
+                const color = SEVERITY_COLORS[assessment.severity] || SEVERITY_COLORS['UNKNOWN'];
                 const model = modelCache[status.gaugeId];
-                const matchedIssuance = this.selectMatchingIssuance(forecastMap.get(status.gaugeId) || [], status.issuedTime);
-                const tieredForecasts = model
-                    ? this.buildTieredForecasts(matchedIssuance, model)
-                    : [];
                 const coveredBySignificantEvent = gaugeIdsInSignificantEvents.has(status.gaugeId);
-                const headlineLeadTime = status.forecastTimeRange?.start
-                    ? leadTimeTier(status.issuedTime, status.forecastTimeRange.start)
-                    : undefined;
                 for (let pi = 0; pi < polys.length; pi++) {
                     features.push({
                         id: `floodhub-basin-${status.gaugeId}-${pi}`,
                         type: 'Feature',
                         properties: {
-                            callsign: `Flood Basin: ${displaySeverity(status.severity)}`,
+                            callsign: `Flood Basin: ${displaySeverity(assessment.severity)}`,
                             type: 'a-f-X-i-m-f',
                             ...HIDDEN_MARKER_PROPERTIES,
                             stale: polygonStale(status.forecastTimeRange?.end),
                             stroke: color, 'stroke-opacity': POLYGON_OPACITY, 'stroke-width': 2, 'stroke-style': 'solid',
                             'fill-opacity': POLYGON_OPACITY, fill: color,
-                            remarks: this.buildGaugeRemarks(
-                                status, model, tieredForecasts, headlineLeadTime, coveredBySignificantEvent, env.TIMEZONE,
-                                matchedIssuance?.issuedTime
-                            ),
+                            remarks: this.buildGaugeRemarks(status, model, assessment, coveredBySignificantEvent, env.TIMEZONE, runNow),
                             metadata: {
-                                severity: status.severity,
+                                severity: assessment.severity,
+                                googleSeverity: assessment.googleSeverity,
                                 gaugeId: status.gaugeId,
                                 trend: status.forecastTrend,
                                 source: status.source,
                                 issuedTimeUTC: status.issuedTime,
                                 issuedTimeLocal: formatTimeLocal(status.issuedTime, env.TIMEZONE),
-                                leadTimeDays: headlineLeadTime?.days, leadTimeTier: headlineLeadTime?.label
+                                leadTimeDays: assessment.headline?.days, leadTimeTier: assessment.headline?.label
                             }
                         },
                         geometry: polys[pi]
@@ -934,45 +1089,38 @@ export default class Task extends ETL {
         // Build gauge point features
         for (const status of statuses) {
             if (!status.gaugeLocation) continue;
-            if (env.HIDE_NORMAL && status.severity === 'NO_FLOODING') continue;
+            const assessment = assess(status);
+            if (env.HIDE_NORMAL && assessment.severity === 'NO_FLOODING') continue;
             const model = modelCache[status.gaugeId];
-            const matchedIssuance = this.selectMatchingIssuance(forecastMap.get(status.gaugeId) || [], status.issuedTime);
-            const tieredForecasts = model
-                ? this.buildTieredForecasts(matchedIssuance, model)
-                : [];
             const coveredBySignificantEvent = gaugeIdsInSignificantEvents.has(status.gaugeId);
-            const headlineLeadTime = status.forecastTimeRange?.start
-                ? leadTimeTier(status.issuedTime, status.forecastTimeRange.start)
-                : undefined;
-            const remarks = this.buildGaugeRemarks(
-                status, model, tieredForecasts, headlineLeadTime, coveredBySignificantEvent, env.TIMEZONE,
-                matchedIssuance?.issuedTime
-            );
+            const remarks = this.buildGaugeRemarks(status, model, assessment, coveredBySignificantEvent, env.TIMEZONE, runNow);
             const trendStr = status.forecastTrend ? ` (${status.forecastTrend})` : '';
-            const tierStr = headlineLeadTime ? ` [${headlineLeadTime.label}]` : '';
+            const tierStr = assessment.headline ? ` [${assessment.headline.label} confidence]` : '';
             const eventStr = coveredBySignificantEvent ? ' [event]' : '';
 
             features.push({
                 id: `floodhub-${status.gaugeId}`,
                 type: 'Feature',
                 properties: {
-                    callsign: `Flood Gauge — ${displaySeverity(status.severity)}${trendStr}${tierStr}${eventStr}`,
-                    type: 'a-f-X-i-m-f',
+                    callsign: `Flood Gauge — ${displaySeverity(assessment.severity)}${trendStr}${tierStr}${eventStr}`,
+                    type: GAUGE_COT_TYPE,
                     icon: FLOOD_ICON,
-                    'marker-color': SEVERITY_COLORS[status.severity] || SEVERITY_COLORS['UNKNOWN'],
+                    'marker-color': SEVERITY_COLORS[assessment.severity] || SEVERITY_COLORS['UNKNOWN'],
                     // Lower-confidence (non-quality-verified) gauges are rendered more transparent
                     // to visually distinguish them from higher-confidence gauges on the map.
                     'marker-opacity': status.qualityVerified ? 1 : LOWER_CONFIDENCE_OPACITY,
                     time: status.issuedTime,
                     start: status.issuedTime,
-                    stale: status.forecastTimeRange?.end || new Date(Date.now() + 24 * 3600000).toISOString(),
+                    // Until the last forecast period ends. Never in the past, or the marker would be
+                    // stale as soon as it arrives
+                    stale: polygonStale(assessment.staleEnd, runNow),
                     remarks,
                     metadata: {
-                        gaugeId: status.gaugeId, severity: status.severity, trend: status.forecastTrend,
+                        gaugeId: status.gaugeId, severity: assessment.severity, googleSeverity: assessment.googleSeverity, trend: status.forecastTrend,
                         source: status.source, qualityVerified: status.qualityVerified,
                         issuedTimeUTC: status.issuedTime, issuedTimeLocal: formatTimeLocal(status.issuedTime, env.TIMEZONE),
                         coveredBySignificantEvent,
-                        leadTimeDays: headlineLeadTime?.days, leadTimeTier: headlineLeadTime?.label
+                        leadTimeDays: assessment.headline?.days, leadTimeTier: assessment.headline?.label
                     }
                 },
                 geometry: {
