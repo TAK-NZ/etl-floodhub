@@ -1,7 +1,7 @@
 {
     "name": "etl-floodhub",
     "type": "module",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "ETL to bring Google Flood Hub riverine flood forecasting data into TAK",
     "main": "index.js",
     "scripts": {

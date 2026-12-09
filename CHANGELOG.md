@@ -1,4 +1,8 @@
 # CHANGELOG
+## v1.2.1
+- Submit features with the `default` Output schema, so CloudTAK styles them with the layer's Mappings instead of the legacy Styles. Without a `schema`, `@tak-ps/etl` posts to the legacy `/layer/<id>/cot` endpoint, which only applies the layer's Styles and ignores its Mappings. The task publishes a single unnamed Output schema, which `@tak-ps/etl` exposes as `default`
+- **Action required:** a layer that styled this ETL with the legacy Styles needs equivalent Mappings (schema `default`, destination `CoreFeature`) before it upgrades. Features without a matching Mapping are still delivered as CoT, but unstyled. The legacy Styles queries on `leadTimeTier` also stopped matching in v1.2.0, which renamed the tiers (`Outlook` and `Watch` are now `Low` and `Medium`)
+- Add tests that the submission carries the schema and that the task publishes it (`test/schema.test.ts`)
 
 ## v1.2.0
 - Gauge remarks show local time before UTC (`Time (Local)`, then `Time (UTC)`). This also applies to the flash flood and significant event remarks
