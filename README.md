@@ -130,7 +130,7 @@ Forecast skill drops with lead time, so each forecast period is tagged with the 
 
 | Field | Value |
 |---|---|
-| CoT type | `a-f-G-E-W-F` (atom-fact-Geopoint-Event-Weather-Flood) |
+| CoT type | `13034000001702020000` (20 digit symbol code, which CloudTAK converts to the CoT type and keeps as the marker's `milicon`) |
 | CoT UID | `floodhub-{gaugeId}` |
 | Callsign | `Flood Gauge — {severity} ({trend}) [{High/Medium/Low} confidence]`, plus ` [event]` when a Significant Flood Event covers the gauge |
 | Icon | Colour-coded flood icon per severity level |

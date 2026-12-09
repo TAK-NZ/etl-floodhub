@@ -10,6 +10,10 @@ type Severity = typeof SEVERITY_ORDER[number] | 'UNKNOWN';
 
 const FLOOD_ICON = `${ICONSET}:NaturalHazards/NH.01.Flood.png`;
 
+// Gauge points use a 20 digit military symbol code (SIDC) as their type. CloudTAK converts it to
+// the CoT type and keeps the code as the marker's `milicon`
+export const GAUGE_COT_TYPE = '13034000001702020000';
+
 const SEVERITY_COLORS: Record<string, string> = {
     'NO_FLOODING': '#00FF00',
     'ABOVE_NORMAL': '#FF7700',
@@ -1099,7 +1103,7 @@ export default class Task extends ETL {
                 type: 'Feature',
                 properties: {
                     callsign: `Flood Gauge — ${displaySeverity(assessment.severity)}${trendStr}${tierStr}${eventStr}`,
-                    type: 'a-f-X-i-m-f',
+                    type: GAUGE_COT_TYPE,
                     icon: FLOOD_ICON,
                     'marker-color': SEVERITY_COLORS[assessment.severity] || SEVERITY_COLORS['UNKNOWN'],
                     // Lower-confidence (non-quality-verified) gauges are rendered more transparent

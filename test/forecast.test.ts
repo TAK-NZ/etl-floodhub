@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 process.env.ETL_API = process.env.ETL_API || 'http://localhost:5001';
 process.env.ETL_LAYER = process.env.ETL_LAYER || '1';
 process.env.ETL_TOKEN = process.env.ETL_TOKEN || 'etl.test-token';
-const { default: Task, assessGauge, buildTieredForecasts, leadTimeTier, polygonStale } = await import('../task.js');
+const { default: Task, assessGauge, buildTieredForecasts, leadTimeTier, polygonStale, GAUGE_COT_TYPE } = await import('../task.js');
+const { CoTParser } = await import('@tak-ps/node-cot');
 
 const TZ = 'Pacific/Auckland';
 
@@ -165,4 +166,16 @@ test('lead time counts local calendar days from the issue date', () => {
     assert.deepEqual(leadTimeTier('2026-12-09T17:30:42Z', '2026-12-13T00:00:00Z', TZ), { days: 3, label: 'Medium' });
     assert.deepEqual(leadTimeTier('2026-12-09T17:30:42Z', '2026-12-16T00:00:00Z', TZ), { days: 6, label: 'Low' });
     assert.equal(leadTimeTier('2026-12-09T17:30:42Z', '2026-12-01T00:00:00Z', TZ).days, 0, 'never negative');
+});
+
+test('gauge points use the 20 digit symbol code as their type', async () => {
+    assert.equal(GAUGE_COT_TYPE, '13034000001702020000');
+    const cot = await CoTParser.from_geojson({
+        id: 'floodhub-g',
+        type: 'Feature',
+        properties: { callsign: 'Flood Gauge', type: GAUGE_COT_TYPE },
+        geometry: { type: 'Point', coordinates: [170, -45] }
+    } as never);
+    assert.equal(cot.raw.event.detail.__milicon?._attributes?.id, GAUGE_COT_TYPE);
+    assert.ok(cot.raw.event._attributes.type.startsWith('a-'), 'still a valid atom CoT type');
 });

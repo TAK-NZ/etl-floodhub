@@ -11,6 +11,7 @@
 - Gauge markers now expire at the end of the last forecast period that has not ended, and never in the past. Before, `stale` was the end of Google's `forecastTimeRange`, which could already be over
 - Treat `extremeDangerLevel` as optional, as Google documents it ("not always present"). A gauge without it no longer breaks the remarks (`.toFixed` on undefined) or its cached model, never reaches EXTREME and has no Extreme threshold line. No NZ gauge lacked it when checked
 - Add a `googleSeverity` field to the gauge metadata and the output schema
+- Gauge points use the 20 digit symbol code `13034000001702020000` as their type, instead of `a-f-X-i-m-f`. CloudTAK converts it to the CoT type and keeps the code as the marker's `milicon`. Polygons and their icon points keep `a-f-X-i-m-f`, which the hidden polygon marker relies on
 - Add tests for the forecast period phases, the severity rule, the remarks format and the lead time (`test/forecast.test.ts`, using a fixture captured from the live API)
 - Update dependencies: `@tak-ps/etl` 11.4.1, `@tak-ps/node-cot` 14.63.0, `eslint` 10.16.0 and `typescript-eslint` 8.75.0, and raise the ranges in `package.json` to match. `npm audit` reports 0 vulnerabilities. `typescript` stays on 6.0.3, as `typescript-eslint` still requires below 6.1.0 (7.0.2 is available)
 ## v1.1.3
