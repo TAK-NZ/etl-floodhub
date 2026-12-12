@@ -88,6 +88,7 @@ Forecast skill drops with lead time, so each forecast period is tagged with the 
 - Configurable: region by country code (e.g. `NZ`) or custom bounding box
 - Callsign shows gauge ID, severity, trend, and forecast value
 - Remarks include thresholds, forecast time range, and trend direction
+- Each gauge also carries its forecast as a structured `<floodhub>` detail element, which the Flood tab of [cloudtak-plugin-floodhub](https://github.com/TAK-NZ/cloudtak-plugin-floodhub) draws as a chart. It needs the TAK-NZ fork of CloudTAK, which carries the element. ATAK ignores it, and the remarks hold the same numbers
 
 ### Forecast Details
 - Fetch 8-day forecast timeseries via `gauges:queryGaugeForecasts` for gauges at or above a configurable severity threshold (default: ABOVE_NORMAL)
