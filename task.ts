@@ -576,6 +576,73 @@ export function assessGauge(
     };
 }
 
+// The version of the `<floodhub>` detail element, which cloudtak-plugin-floodhub reads. Raise it when
+// an attribute changes meaning or goes away, so that an older plugin says it cannot read the element
+// instead of showing something wrong. Adding an attribute does not need a new version.
+export const FLOODHUB_ELEMENT_VERSION = '1';
+
+type ElementAttributes = Record<string, string | number | boolean>;
+
+// The forecast of a gauge as a CoT detail element, in the shape CloudTAK carries a detail element in
+// as `properties.extensions` (`_attributes` are the XML attributes, a repeated child is a list). The
+// remarks hold the same numbers for a person to read, this is for the Flood tab of CloudTAK to draw.
+// ATAK ignores a detail element it does not know.
+//
+// Times are UTC, as the tab shows them in the time zone of the device. A period that is over has no
+// `lead` or `confidence`: the lead time of one that started before the forecast was issued is not
+// "+0d", and the remarks do not give one either.
+export interface FloodhubElement {
+    _attributes: ElementAttributes;
+    thresholds?: { _attributes: ElementAttributes };
+    period?: Array<{ _attributes: ElementAttributes }>;
+}
+
+// One decimal is what the remarks show, and more would be noise in a CoT that is sent every run
+function round1(value: number): number {
+    return Math.round(value * 10) / 10;
+}
+
+export function buildFloodhubElement(
+    status: FloodStatus,
+    model: (Thresholds & { gaugeValueUnit: string }) | undefined,
+    assessment: GaugeAssessment
+): FloodhubElement {
+    const attributes: ElementAttributes = {
+        version: FLOODHUB_ELEMENT_VERSION,
+        gaugeId: status.gaugeId,
+        source: status.source,
+        qualityVerified: status.qualityVerified,
+        severity: assessment.severity,
+        googleSeverity: assessment.googleSeverity,
+        issued: status.issuedTime,
+        inundationMap: (status.inundationMapSet?.inundationMaps?.length ?? 0) > 0
+    };
+    if (status.forecastTrend) attributes.trend = status.forecastTrend;
+    if (model) attributes.unit = displayGaugeValueUnit(model.gaugeValueUnit);
+    const element: FloodhubElement = { _attributes: attributes };
+    if (!model) return element;
+
+    element.thresholds = {
+        _attributes: {
+            aboveNormal: round1(model.warningLevel),
+            severe: round1(model.dangerLevel),
+            ...(model.extremeDangerLevel !== undefined ? { extreme: round1(model.extremeDangerLevel) } : {})
+        }
+    };
+    if (assessment.rows.length > 0) {
+        element.period = assessment.rows.map(row => ({
+            _attributes: {
+                start: row.forecastStartTime || row.forecastEndTime,
+                end: row.forecastEndTime,
+                value: round1(row.value),
+                ...(row.severity ? { severity: row.severity } : {}),
+                ...(row.phase !== 'past' ? { lead: row.leadDays, confidence: row.leadLabel } : {})
+            }
+        }));
+    }
+    return element;
+}
+
 export default class Task extends ETL {
     static name = 'etl-floodhub';
     static flow = [DataFlowType.Incoming];
@@ -1122,6 +1189,7 @@ export default class Task extends ETL {
                     // stale as soon as it arrives
                     stale: polygonStale(assessment.staleEnd, runNow),
                     remarks,
+                    extensions: { floodhub: buildFloodhubElement(status, model, assessment) },
                     metadata: {
                         gaugeId: status.gaugeId, severity: assessment.severity, googleSeverity: assessment.googleSeverity, trend: status.forecastTrend,
                         source: status.source, qualityVerified: status.qualityVerified,
