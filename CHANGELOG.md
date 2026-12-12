@@ -4,6 +4,7 @@
 - A period that is over has no lead time or confidence in the element, as its row in the remarks has none. The lead time of a period that began before the forecast was issued would otherwise read as "+0d, High"
 - The element is described in the README of the plugin. Raise `FLOODHUB_ELEMENT_VERSION` when an attribute changes meaning or goes away, and the plugin then says it cannot read the element instead of showing something wrong
 - Add tests for the element (`test/element.test.ts`), using the fixture captured from the live API
+- Update dependencies: `@tak-ps/node-cot` 14.65.0 and `eslint` 10.17.0, and raise the ranges in `package.json` to match. `npm audit` reports 0 vulnerabilities. `typescript` stays on 6.0.3, as `typescript-eslint` still requires below 6.1.0 (7.0.2 is available)
 ## v1.2.1
 - Submit features with the `default` Output schema, so CloudTAK styles them with the layer's Mappings instead of the legacy Styles. Without a `schema`, `@tak-ps/etl` posts to the legacy `/layer/<id>/cot` endpoint, which only applies the layer's Styles and ignores its Mappings. The task publishes a single unnamed Output schema, which `@tak-ps/etl` exposes as `default`
 - **Action required:** a layer that styled this ETL with the legacy Styles needs equivalent Mappings (schema `default`, destination `CoreFeature`) before it upgrades. Features without a matching Mapping are still delivered as CoT, but unstyled. The legacy Styles queries on `leadTimeTier` also stopped matching in v1.2.0, which renamed the tiers (`Outlook` and `Watch` are now `Low` and `Medium`)
